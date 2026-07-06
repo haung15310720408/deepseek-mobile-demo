@@ -9,6 +9,10 @@ node_modules/
 npm-debug.log*
 pnpm-debug.log*
 
+# Python
+__pycache__/
+*.pyc
+
 # Local env / secrets
 .env
 .env.*
@@ -25,4 +29,3 @@ android/build/
 # IDE state
 .idea/
 *.iml
-

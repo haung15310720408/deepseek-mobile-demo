@@ -2,6 +2,8 @@
 
 这是给荣耀 Magic5 Pro 这类 Android 手机准备的 demo 工程。
 
+同一套对话功能也提供手机网站版，不安装 APK 也能使用。
+
 ## 架构
 
 ```text
@@ -31,6 +33,27 @@ http://192.168.1.23:8788
 ```
 
 手机和电脑需要在同一个 Wi-Fi 下。
+
+## 手机网站版
+
+进入 `server` 目录后双击 `START_WEBSITE.command`，或运行：
+
+```bash
+cd server
+python3 web_app.py --host 0.0.0.0 --port 8788
+```
+
+手机和电脑连接同一个 Wi-Fi，然后用手机 Chrome 打开：
+
+```text
+http://电脑局域网IP:8788
+```
+
+网站版支持文字输入、浏览器语音识别、录音暂停、结束本轮自动发送、
+上下文连续对话、流式回复和首字耗时显示。手机窄屏会自动折叠设置面板。
+
+如果要从外网访问并稳定使用麦克风，应把 `server` 部署到带 HTTPS 的服务，
+并在服务器环境变量中配置 `DEEPSEEK_API_KEY`。
 
 ## 构建 Android Demo
 

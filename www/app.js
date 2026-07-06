@@ -1,3 +1,7 @@
+const USB_BACKEND_URL = "http://127.0.0.1:8788";
+const CONNECT_TIMEOUT_MS = 15000;
+const VOICE_STOP_TIMEOUT_MS = 1000;
+
 const state = {
   messages: [],
   running: false,
@@ -12,11 +16,13 @@ const state = {
     usingNative: false,
     nativePartialListener: null,
     nativeListeningListener: null,
+    stopFallbackId: null,
   },
 };
 
 const els = {
   backendUrl: document.querySelector("#backendUrl"),
+  usbMode: document.querySelector("#usbMode"),
   apiKey: document.querySelector("#apiKey"),
   model: document.querySelector("#model"),
   stream: document.querySelector("#stream"),
@@ -74,6 +80,7 @@ function updateVoiceButtons() {
 function saveConfig() {
   const config = {
     backendUrl: els.backendUrl.value,
+    usbMode: els.usbMode.checked,
     model: els.model.value,
     stream: els.stream.checked,
     voiceDialogMode: els.voiceDialogMode.checked,
@@ -101,7 +108,15 @@ function loadConfig() {
   }
 }
 
+function applyConnectionMode() {
+  if (els.usbMode.checked) {
+    els.backendUrl.value = USB_BACKEND_URL;
+  }
+  els.backendUrl.disabled = els.usbMode.checked;
+}
+
 function normalizeBackendUrl() {
+  if (els.usbMode.checked) return USB_BACKEND_URL;
   return els.backendUrl.value.trim().replace(/\/+$/, "");
 }
 
@@ -222,6 +237,11 @@ async function sendCurrentPrompt() {
   els.prompt.value = "";
   const requestStarted = performance.now();
   state.controller = new AbortController();
+  let connectionTimedOut = false;
+  let connectTimeoutId = window.setTimeout(() => {
+    connectionTimedOut = true;
+    state.controller?.abort();
+  }, CONNECT_TIMEOUT_MS);
 
   try {
     const response = await fetch(apiUrl("/api/chat"), {
@@ -230,6 +250,8 @@ async function sendCurrentPrompt() {
       body: JSON.stringify(getPayload(nextMessages)),
       signal: state.controller.signal,
     });
+    window.clearTimeout(connectTimeoutId);
+    connectTimeoutId = null;
 
     if (!response.ok) throw new Error(await readError(response));
 
@@ -246,9 +268,18 @@ async function sendCurrentPrompt() {
     setStatus(`完成 · ${Math.round(performance.now() - requestStarted)}ms`);
   } catch (error) {
     assistantView.item.classList.add("error");
-    assistantView.body.textContent = error.message || String(error);
+    if (connectionTimedOut) {
+      assistantView.body.textContent = `连接电脑超时，请检查 USB 调试和 adb reverse。后端：${normalizeBackendUrl()}`;
+    } else if (error.name === "AbortError") {
+      assistantView.body.textContent = "请求已停止";
+    } else if (error instanceof TypeError) {
+      assistantView.body.textContent = `无法连接电脑代理。后端：${normalizeBackendUrl()}`;
+    } else {
+      assistantView.body.textContent = error.message || String(error);
+    }
     setStatus("请求失败");
   } finally {
+    if (connectTimeoutId !== null) window.clearTimeout(connectTimeoutId);
     state.controller = null;
     setRunning(false);
     updateVoiceButtons();
@@ -285,6 +316,7 @@ async function startNativeVoice(plugin) {
   }
   if (plugin.addListener) {
     state.voice.nativePartialListener = await plugin.addListener("partialResults", (data) => {
+      if (!state.voice.active) return;
       const match = data.matches?.[0] || data.value?.[0] || data.results?.[0] || "";
       updatePromptFromVoice(match);
     });
@@ -352,6 +384,7 @@ async function startVoice() {
   state.voice.active = true;
   state.voice.paused = false;
   state.voice.pendingSend = false;
+  clearVoiceStopFallback();
   state.voice.finalText = "";
   state.voice.baseText = dialogMode ? "" : els.prompt.value.trim();
   if (dialogMode) els.prompt.value = "";
@@ -375,17 +408,29 @@ async function startVoice() {
   setVoiceStatus("当前环境没有可用语音识别", "error");
 }
 
-async function endVoice(sendAfterStop = els.voiceDialogMode.checked) {
+function clearVoiceStopFallback() {
+  if (state.voice.stopFallbackId !== null) {
+    window.clearTimeout(state.voice.stopFallbackId);
+    state.voice.stopFallbackId = null;
+  }
+}
+
+function scheduleVoiceStopFallback() {
+  clearVoiceStopFallback();
+  state.voice.stopFallbackId = window.setTimeout(finishVoiceIfNeeded, VOICE_STOP_TIMEOUT_MS);
+}
+
+function endVoice(sendAfterStop = els.voiceDialogMode.checked) {
   if (!state.voice.active) return;
   state.voice.pendingSend = sendAfterStop;
   state.voice.paused = true;
   setVoiceStatus(sendAfterStop ? "正在发送本轮" : "录音已暂停", sendAfterStop ? "busy" : "idle");
+  scheduleVoiceStopFallback();
 
   const nativePlugin = getNativeSpeech();
   if (state.voice.usingNative && nativePlugin?.stop) {
     try {
-      await nativePlugin.stop();
-      window.setTimeout(finishVoiceIfNeeded, 160);
+      nativePlugin.stop().catch(finishVoiceIfNeeded);
     } catch {
       finishVoiceIfNeeded();
     }
@@ -393,7 +438,11 @@ async function endVoice(sendAfterStop = els.voiceDialogMode.checked) {
   }
 
   if (state.voice.webRecognition) {
-    state.voice.webRecognition.stop();
+    try {
+      state.voice.webRecognition.stop();
+    } catch {
+      finishVoiceIfNeeded();
+    }
     return;
   }
 
@@ -401,6 +450,7 @@ async function endVoice(sendAfterStop = els.voiceDialogMode.checked) {
 }
 
 function finishVoiceIfNeeded() {
+  clearVoiceStopFallback();
   if (!state.voice.active) return;
   state.voice.active = false;
   state.voice.usingNative = false;
@@ -430,16 +480,21 @@ function clearConversation() {
 }
 
 async function checkBackend() {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 3000);
   try {
-    const response = await fetch(apiUrl("/api/health"));
+    const response = await fetch(apiUrl("/api/health"), { signal: controller.signal });
     if (!response.ok) throw new Error("backend not ok");
     setStatus("后端已连接");
   } catch {
     setStatus("请填写并启动电脑后端");
+  } finally {
+    window.clearTimeout(timeoutId);
   }
 }
 
 loadConfig();
+applyConnectionMode();
 updateVoiceButtons();
 setVoiceStatus(getNativeSpeech() ? "原生语音识别就绪" : "语音输入待命", "idle");
 checkBackend();
@@ -454,8 +509,9 @@ els.clearButton.addEventListener("click", clearConversation);
 
 document.querySelectorAll("input, select").forEach((control) => {
   control.addEventListener("change", () => {
+    if (control.id === "usbMode") applyConnectionMode();
     saveConfig();
     updateVoiceButtons();
-    if (control.id === "backendUrl") checkBackend();
+    if (control.id === "backendUrl" || control.id === "usbMode") checkBackend();
   });
 });
