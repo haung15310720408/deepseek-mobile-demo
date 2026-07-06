@@ -1,0 +1,12 @@
+{
+  "appId": "com.codex.deepseekvoice",
+  "appName": "DeepSeek Voice Demo",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true,
+    "allowNavigation": [
+      "*"
+    ]
+  }
+}

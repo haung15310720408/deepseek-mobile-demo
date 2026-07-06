@@ -1,0 +1,19 @@
+{
+  "name": "deepseek-mobile-demo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Android demo for DeepSeek voice conversation.",
+  "scripts": {
+    "sync": "cap sync android",
+    "open:android": "cap open android",
+    "add:android": "cap add android"
+  },
+  "dependencies": {
+    "@capacitor-community/speech-recognition": "^7.0.1",
+    "@capacitor/android": "^7.4.4",
+    "@capacitor/core": "^7.4.4"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.4.4"
+  }
+}
