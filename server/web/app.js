@@ -1,4 +1,5 @@
 const CONNECT_TIMEOUT_MS = 30000;
+const ASR_START_TIMEOUT_MS = 15000;
 const ASR_STOP_TIMEOUT_MS = 1200;
 
 const state = {
@@ -8,6 +9,7 @@ const state = {
   asr: {
     recognition: null,
     active: false,
+    starting: false,
     paused: false,
     baseText: "",
     finalText: "",
@@ -15,6 +17,7 @@ const state = {
     manualStop: false,
     pendingSend: false,
     restartTimer: null,
+    startTimeoutTimer: null,
     stopFallbackTimer: null,
   },
 };
@@ -183,8 +186,8 @@ function setAsrStatus(text, mode = "idle") {
 }
 
 function setAsrButtons() {
-  const { active, available } = state.asr;
-  els.startAsrButton.disabled = !available || active || state.running;
+  const { active, available, starting } = state.asr;
+  els.startAsrButton.disabled = !available || active || starting || state.running;
   els.pauseAsrButton.disabled = !available || !active;
   const dialogMode = els.voiceDialogMode.checked;
   els.startAsrButton.textContent = state.asr.paused
@@ -209,6 +212,13 @@ function getCurrentPromptText() {
   return els.prompt.value.trim();
 }
 
+function clearAsrStartTimeout() {
+  if (state.asr.startTimeoutTimer !== null) {
+    window.clearTimeout(state.asr.startTimeoutTimer);
+    state.asr.startTimeoutTimer = null;
+  }
+}
+
 function clearAsrStopFallback() {
   if (state.asr.stopFallbackTimer !== null) {
     window.clearTimeout(state.asr.stopFallbackTimer);
@@ -217,7 +227,9 @@ function clearAsrStopFallback() {
 }
 
 function finishAsrStop() {
+  clearAsrStartTimeout();
   clearAsrStopFallback();
+  state.asr.starting = false;
   state.asr.active = false;
   state.asr.manualStop = false;
   setAsrButtons();
@@ -249,6 +261,8 @@ function initializeAsr() {
   state.asr.recognition = recognition;
 
   recognition.onstart = () => {
+    clearAsrStartTimeout();
+    state.asr.starting = false;
     state.asr.active = true;
     state.asr.paused = false;
     setAsrStatus("正在听写", "recording");
@@ -270,17 +284,24 @@ function initializeAsr() {
   };
 
   recognition.onerror = (event) => {
+    clearAsrStartTimeout();
+    state.asr.starting = false;
     if (event.error === "aborted" && state.asr.manualStop) return;
+    state.asr.active = false;
     const messages = {
-      "not-allowed": "麦克风权限被拒绝",
+      "not-allowed": "麦克风权限被拒绝，请在浏览器设置中允许麦克风",
+      "service-not-allowed": "浏览器不允许使用语音识别服务",
       "no-speech": "未听到声音",
       "audio-capture": "没有可用麦克风",
       network: "语音识别网络异常",
     };
     setAsrStatus(messages[event.error] || `语音识别异常：${event.error}`, "error");
+    setAsrButtons();
   };
 
   recognition.onend = () => {
+    clearAsrStartTimeout();
+    state.asr.starting = false;
     const shouldRestart = state.asr.active && !state.asr.paused && !state.asr.manualStop;
     if (shouldRestart) {
       state.asr.restartTimer = window.setTimeout(() => {
@@ -302,7 +323,13 @@ function initializeAsr() {
 }
 
 function startAsr() {
-  if (!state.asr.available || !state.asr.recognition || state.running || state.asr.active) {
+  if (
+    !state.asr.available
+    || !state.asr.recognition
+    || state.running
+    || state.asr.active
+    || state.asr.starting
+  ) {
     return;
   }
   if (state.asr.restartTimer) {
@@ -314,17 +341,39 @@ function startAsr() {
   state.asr.pendingSend = false;
   state.asr.manualStop = false;
   state.asr.paused = false;
+  state.asr.starting = true;
+  clearAsrStartTimeout();
   clearAsrStopFallback();
   if (els.voiceDialogMode.checked) {
     els.prompt.value = "";
   }
   state.asr.recognition.lang = els.asrLanguage.value || "zh-CN";
+  setAsrStatus("正在等待麦克风权限", "busy");
+  setAsrButtons();
   try {
     state.asr.recognition.start();
-    setAsrStatus("正在请求麦克风权限", "busy");
+    state.asr.startTimeoutTimer = window.setTimeout(() => {
+      if (!state.asr.starting) return;
+      state.asr.starting = false;
+      state.asr.active = false;
+      try {
+        state.asr.recognition.abort();
+      } catch {
+        // The browser has already stopped the recognition session.
+      }
+      setAsrStatus("麦克风启动超时，请检查浏览器麦克风权限后重试", "error");
+      setAsrButtons();
+    }, ASR_START_TIMEOUT_MS);
+  } catch (error) {
+    state.asr.starting = false;
+    clearAsrStartTimeout();
+    setAsrStatus(
+      error.name === "InvalidStateError"
+        ? "语音识别状态异常，请刷新页面后重试"
+        : `麦克风启动失败：${error.message || error.name}`,
+      "error",
+    );
     setAsrButtons();
-  } catch {
-    setAsrStatus("录音已经在启动中", "busy");
   }
 }
 
